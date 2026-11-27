@@ -1,0 +1,14 @@
+node_modules/
+*.log
+*.tgz
+*.zip
+
+# 编辑器 / 系统
+.ide/
+.idea/
+.vscode/
+.trae/
+.DS_Store
+Thumbs.db
+
+coverage/

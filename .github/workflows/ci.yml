@@ -1,0 +1,27 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # engines.node 声明的是 >=22；24 是本机与当前的稳定线
+        node: [22, 24]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+
+      # 本包零运行时依赖、零开发依赖，所以不需要 npm install
+      - name: 语法检查
+        run: npm run check
+
+      - name: 测试
+        run: npm test

@@ -1,0 +1,63 @@
+{
+  "name": "dsh-moma-web",
+  "version": "1.0.0",
+  "description": "DeepSeek Harness 的 MOMA 网页入口面板：在左侧导航栏新增 MOMA 菜单，主内容区以全屏 iframe 加载 moma.ke.com",
+  "type": "module",
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./icon": "./assets/icon.png"
+  },
+  "license": "MIT",
+  "author": {
+    "name": "Mougic",
+    "url": "https://github.com/Mougic"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Mougic/dsh-moma-web.git"
+  },
+  "homepage": "https://github.com/Mougic/dsh-moma-web#readme",
+  "bugs": {
+    "url": "https://github.com/Mougic/dsh-moma-web/issues"
+  },
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "cordis",
+    "moma",
+    "iframe"
+  ],
+  "engines": {
+    "node": ">=22",
+    "dsh": ">=0.2.0 <0.3.0"
+  },
+  "scripts": {
+    "test": "node --test \"test/*.test.mjs\"",
+    "check": "node --check index.js && node --check schema.js && node --check client.js"
+  },
+  "files": [
+    "index.js",
+    "schema.js",
+    "client.js",
+    "cordis.patch.yml",
+    "assets/icon.png",
+    "CHANGELOG.md"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-layout",
+        "@deepseek-ai/dsh-client-ui-sidebar"
+      ]
+    }
+  }
+}
