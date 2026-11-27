@@ -25,3 +25,10 @@ jobs:
 
       - name: 测试
         run: npm test
+
+      - name: 发布包内容
+        run: npm run test:pack
+
+      # ubuntu runner 自带 Chrome；找不到时脚本会打印 SKIP 并退出 0
+      - name: 浏览器布局检查
+        run: npm run test:browser

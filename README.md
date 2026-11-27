@@ -8,6 +8,8 @@ DeepSeek Harness（DSH）Web 插件：在左侧导航栏新增 **MOMA** 入口�
 
 MOMA 页面以原生方式运行——插件不注入脚本、不改请求、不改样式，也不与 DSH 交换任何数据。它是一个打开的窗口，仅此而已。
 
+<img src="assets/screenshot.png" alt="MOMA 面板在 DSH 中的样子：左侧导航栏的 MOMA 入口，右侧主内容区全屏加载 moma.ke.com" width="880">
+
 ## 安装
 
 ```bash
@@ -110,7 +112,9 @@ dsh-moma-web/
 ├── index.js                # 宿主半边（不注册工具，不转发数据）
 ├── schema.js               # 宿主配置的 Standard Schema 实现
 ├── client.js               # 浏览器半边：侧栏入口 + 主面板
-├── assets/icon.png         # 侧栏图标（导出用，运行时不读，见下）
+├── assets/
+│   ├── icon.png            # 侧栏图标（导出用，运行时不读，见下）
+│   └── screenshot.png      # README 配图（不进发布包）
 ├── test/
 │   ├── helpers/            # 最小 React 运行时、加载夹具、semver
 │   ├── *.test.mjs          # npm test 跑的用例
@@ -134,6 +138,8 @@ dsh-moma-web/
 
 **服务依赖只声明用到的。** `client.js` 的 `inject` 只列 `slots` 与 `locale`；`layout` 没有任何调用，声明它只是给自己加一条无谓的启动前置条件。`package.json` 的 `dsh.client.inject` 是另一回事——`main` 插槽由 `@deepseek-ai/dsh-client-ui-layout` 提供，所以那里仍然保留它。
 
+**注册元信息只写宿主认识的字段，组件身份必须稳定。** `slots.register` 的 meta 只放 `name` / `key`（面板）或 `name` / `id` / `order` / `label`（侧栏行）。多带一个宿主不认识的字段（例如 `locale`），宿主可能就一直等它，面板停在加载态；而把组件写成 `inject` 回调里的内联函数，则会让每次重挂都产生新身份，iframe 跟着反复重载——外部表现是"一直加载 + 侧栏图标闪烁"。`test/client-registration.test.mjs` 同时断言这两点：meta 的键集合，以及重复 `inject` 时组件引用不变。
+
 ## 开发
 
 需要 Node ≥ 22（`node --test` 的 glob 与 `node:test` 的 mock timers 都要求较新的版本；CI 跑 22 与 24）。
@@ -141,11 +147,24 @@ dsh-moma-web/
 本包没有运行时依赖，也没有开发依赖，因此**不需要 `npm install`**：
 
 ```bash
-npm test        # 全部用例
-npm run check   # 三个 JS 文件的语法检查
+npm test              # 行为与契约用例，约 1.5 秒
+npm run test:pack     # 发布包清单（拉起一次 npm，约 9 秒）
+npm run test:browser  # 真实浏览器里的布局断言（见下）
+npm run check         # 三个 JS 文件的语法检查
+npm run verify        # check + test + test:pack
 ```
 
-测试覆盖：清单与注册项、`Config` 的 Standard Schema 合规性、URL 与两个时限的覆盖及回落、图标尺寸与内联一致性、iframe 权限与属性、加载三阶段、失败提示的三项操作、重试重新挂载、成功加载后不误报、`npm pack` 的文件清单。
+分成三个入口是为了让日常回路保持在一秒级：`npm test` 只跑纯 Node 用例，`npm pack` 那种要拉起子进程的放到 `test:pack`，需要浏览器的放到 `test:browser`。CI 三者都跑。
+
+### 浏览器级检查（N8）
+
+`npm run test:browser` 把面板的三种状态（加载中 / 失败提示 / 收起提示）序列化成真实 HTML，交给**本机已有的** Edge / Chrome / Chromium 渲染，然后量尺寸：根节点是否撑满、iframe 有没有塌成 0 高、加载层是否 `pointer-events: none`、失败提示卡在 1280 与 375 宽度下是否都放得下。
+
+它**不引入任何依赖**：直接通过 CDP 驱动浏览器（Node 自带的 `child_process` + `WebSocket`），不装 Playwright / Puppeteer，也不会下载浏览器。找不到 Chromium 系浏览器时打印 `SKIP` 并退出 0，所以它同样不是默认流程的硬前置条件；需要指定路径时用 `DSH_BROWSER=/path/to/chrome`。
+
+与 `npm test` 的分工是清晰的：Node 侧断言**行为**（状态机、按钮、计时、重挂载），浏览器侧断言**布局**（flex 是否真撑开、覆盖层是否真居中）。`npm test` 取代不了它，它也取代不了 `npm test`。
+
+测试覆盖（`npm test`）：清单与注册项、`Config` 的 Standard Schema 合规性、URL 与两个时限的覆盖及回落、图标尺寸与内联一致性、iframe 权限与属性、加载三阶段、失败提示的四项操作、重试重新挂载、成功加载后不误报、面板组件身份稳定。
 
 ### 可选：对照真实运行的脚本
 
@@ -159,9 +178,27 @@ PACKAGE_ROOT=<已安装该包的目录> node test/packaging-check.mjs
 
 | 脚本 | 前置条件 | 校验什么 |
 |---|---|---|
-| `install-sim.mjs` | 本地有 `@deepseek-ai/cordis` | 宿主半边的模块形状与 `Config` 契约能被 Cordis 接受 |
-| `engines-check.mjs` | 本地有 `@deepseek-ai/dsh-app-boot` | 这份 DSH 的版本落在 `engines.dsh` 之内 |
+| `install-sim.mjs` | 本地有一份 `@deepseek-ai/cordis` | 宿主半边的模块形状与 `Config` 契约能被 Cordis 接受 |
+| `engines-check.mjs` | 本地有一份 `@deepseek-ai/dsh-app-boot` | 这份 DSH 的版本落在 `engines.dsh` 之内 |
 | `packaging-check.mjs` | 已把本包装进某个 profile | 安装副本没有缺文件 |
+
+**怎么拿到这三个路径。** 它们都在 DSH 的安装目录或 profile 里，不在本仓库：
+
+- `@deepseek-ai/cordis`、`@deepseek-ai/dsh-app-boot`：随 DSH 一起分发，通常在 DSH 安装目录的 `resources/runtime` 或 profile 的 `node_modules/@deepseek-ai/` 下。用 `dsh --version` 找到应用根目录，再在 `node_modules/@deepseek-ai/` 里找同名目录即可。
+- `PACKAGE_ROOT`：装完插件后是 `<DSH 用户目录>/profiles/<profile>/node_modules/dsh-moma-web`（Windows 上 `<DSH 用户目录>` 一般就是 `%USERPROFILE%\.dsh`）。
+
+这三项**不在 CI 里跑**，也不会被 `npm test` 拉起来——本机没有这些包时它们只会打印 `SKIP`。它们回答的是"我这台机器上的 DSH 到底吃不吃这个包"，属于换环境时的手工确认，不是每次提交都要过的门。
+
+## DSH 升版时怎么跟
+
+`engines.dsh` 是硬闸门：DSH 一旦发布 `0.3.0`，本插件会被直接拒绝加载（不是降级运行）。升版时按这个顺序走：
+
+1. **看 DSH 的更新说明**，重点确认三件事：客户端 `slots` 注册契约（`main` / `sidebar.panellist` 的 meta 字段）、`locale` 服务的 `register` / `bind` 签名、`dsh.client` 清单字段（`platform` / `immediately` / `inject`）。
+2. **改 `package.json` 的 `engines.dsh`** 到新范围，并在 `test/engines.test.mjs` 里同步调整接受/拒绝的样例版本——那里固定的就是"README 承诺支持哪些版本"。
+3. **跑全套**：`npm run verify`、`npm run test:browser`；本机装了对应 DSH 的话，再跑 `APP_BOOT=... node test/engines-check.mjs` 与 `PACKAGE_ROOT=... node test/packaging-check.mjs`。
+4. **在真实 DSH 里打开一次面板**，确认侧栏行、面板、语言切换、失败提示都还正常——自动化测不到宿主侧的插槽渲染。
+5. **提交前写进 `CHANGELOG.md`**：兼容性变更单独一节，注明"只改 engines"还是"适配了新的插槽契约"。
+6. **版本号按语义化版本走**：仅放宽/收紧 `engines` → patch；适配了 API 但用户无感 → minor；需要用户改配置或行为变化 → major。
 
 ## 许可
 

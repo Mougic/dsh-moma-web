@@ -415,7 +415,7 @@ window.__ModuleLoader__.load({
         waiting &&
           h(
             'div',
-            { style: styles.loading },
+            { style: styles.loading, 'data-moma-loading': '' },
             h('span', { className: 'dsh-moma-dot', style: styles.dot }),
             h('span', null, t('loading'))
           ),
@@ -481,33 +481,30 @@ window.__ModuleLoader__.load({
       ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'dsh-moma-web: dictionary')
       const t = ctx.locale.bind(NS)
 
-      // The panel body: occupies the whole content area, no header of its own.
-      ctx.slots.inject('main', () =>
-        ctx.slots.register(
-          {
-            name: 'main',
-            key: PANEL_ID,
-            locale: NS,
-          },
-          function MomaMainPanel() {
-            return h(MomaPanel, { url, t, watchdogMs, blockedMs })
-          }
-        )
-      )
+      // 面板内容只创建一次。组件身份必须稳定：如果每次 inject 回调都新建一个
+      // 函数，宿主会把它当成另一个面板重新挂载，iframe 跟着不停重载——表现就是
+      // 面板永远停在加载、侧栏图标一直闪。
+      const panel = h(MomaPanel, { url, t, watchdogMs, blockedMs })
+      const MainPanel = () => panel
 
-      // The sidebar entry that selects that panel when clicked.
-      ctx.slots.inject('sidebar.panellist', () =>
-        ctx.slots.register(
-          {
-            name: 'sidebar.panellist',
-            id: PANEL_ID,
-            order: 30,
-            label: () => t('panel'),
-            locale: NS,
-          },
-          MomaPanelIcon
+      // 面板 body：占满整个内容区，不给 DSH 任何额外包装。
+      ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: PANEL_ID }, MainPanel))
+
+      // 侧栏入口：带回收函数，槽位重建时不会留下重复的行。
+      ctx.effect(() => {
+        const dispose = ctx.slots.inject('sidebar.panellist', () =>
+          ctx.slots.register(
+            {
+              name: 'sidebar.panellist',
+              id: PANEL_ID,
+              order: 30,
+              label: () => t('panel'),
+            },
+            MomaPanelIcon
+          )
         )
-      )
+        return () => dispose?.()
+      }, 'dsh-moma-web: sidebar entry')
     }
 
     exports.apply = apply

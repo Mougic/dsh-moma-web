@@ -82,7 +82,7 @@ function fakeRequire(id) {
  */
 export function createContext(options = {}) {
   const language = options.language || 'zh'
-  const calls = { injected: [], registered: [], dictionaries: [], bound: [] }
+  const calls = { injected: [], registered: [], dictionaries: [], bound: [], factories: [] }
   let dictionary = { zh: {}, en: {} }
 
   const ctx = {
@@ -92,7 +92,9 @@ export function createContext(options = {}) {
     slots: {
       inject(name, factory) {
         calls.injected.push(name)
+        calls.factories.push({ name, factory })
         factory()
+        return () => {}
       },
       register(meta, component) {
         calls.registered.push({ meta, component })

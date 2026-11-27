@@ -1,6 +1,6 @@
 {
   "name": "dsh-moma-web",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "DeepSeek Harness 的 MOMA 网页入口面板：在左侧导航栏新增 MOMA 菜单，主内容区以全屏 iframe 加载 moma.ke.com",
   "type": "module",
   "main": "index.js",
@@ -36,6 +36,9 @@
   },
   "scripts": {
     "test": "node --test \"test/*.test.mjs\"",
+    "test:pack": "node --test \"test/pack.mjs\"",
+    "test:browser": "node test/browser-check.mjs",
+    "verify": "npm run check && npm test && npm run test:pack",
     "check": "node --check index.js && node --check schema.js && node --check client.js"
   },
   "files": [

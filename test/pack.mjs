@@ -3,6 +3,9 @@
  *
  * `files` 写错不会让任何本地命令失败，只会在别人安装后才发现少了文件——所以这
  * 里对着 npm 的真实输出断言，而不是再读一遍 package.json。
+ *
+ * 文件名不含 `.test.`，因此不在 `npm test` 的 glob 里：拉起一次 npm 要 9 秒左右，
+ * 塞进默认回路会拖慢每次改动。用它自己的入口 `npm run test:pack`（CI 上会跑）。
  */
 
 import test from 'node:test'
