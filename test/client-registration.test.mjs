@@ -93,9 +93,9 @@ test('侧栏文案随语言切换', async () => {
   assert.equal(row.meta.label(), 'MOMA')
 })
 
-test('main 注册的组件把 URL 与两个时限传给面板', async () => {
+test('main 注册的组件把 URL 与文案函数传给面板', async () => {
   const { exports } = await loadBundle({
-    window: { DSH_MOMA_WEB_URL: 'https://moma.example.test', DSH_MOMA_WEB_WATCHDOG_MS: 5000 },
+    window: { DSH_MOMA_WEB_URL: 'https://moma.example.test' },
   })
   const { ctx, calls } = createContext()
   exports.apply(ctx)
@@ -104,7 +104,5 @@ test('main 注册的组件把 URL 与两个时限传给面板', async () => {
   const shell = mount(main.component, {})
   assert.equal(shell.tree.type, exports.MomaPanel)
   assert.equal(shell.tree.props.url, 'https://moma.example.test')
-  assert.equal(shell.tree.props.watchdogMs, 5000)
-  assert.equal(shell.tree.props.blockedMs, 60000)
   assert.equal(typeof shell.tree.props.t, 'function')
 })

@@ -5,10 +5,10 @@
  *   DSH_BROWSER=/path/to/chrome npm run test:browser
  *
  * 与 `npm test` 的分工：
- *   - `npm test`（Node + 最小 hook 运行时）负责**行为**：状态机、按钮、计时、重挂载。
- *     它能断言元素树，但量不出 `flex` 是否真的撑开、覆盖层是否真的居中。
- *   - 这个脚本负责**布局**：根节点是否撑满、iframe 有没有塌成 0 高、加载层是不是
- *     `pointer-events: none`、失败提示卡在 1280 和 375 宽度下是否都放得下。
+ *   - `npm test`（Node + 最小 hook 运行时）负责**行为**：按钮、地址、剪贴板、重挂载。
+ *     它能断言元素树，但量不出卡片是否真的居中、窄视口下会不会溢出。
+ *   - 这个脚本负责**布局**：根节点是否撑满、卡片在 1280 和 375 宽度下是否都放得下、
+ *     两个按钮是否在同一行。
  *
  * 不需要安装任何依赖：直接驱动机器上已有的 Edge / Chrome / Chromium。找不到浏览器
  * 时打印 SKIP 并以 0 退出。
@@ -19,7 +19,7 @@ import os from 'node:os'
 import path from 'node:path'
 import assert from 'node:assert/strict'
 import { pathToFileURL } from 'node:url'
-import { byRole, byType, createContext, loadBundle } from './helpers/harness.mjs'
+import { byRole, createContext, loadBundle } from './helpers/harness.mjs'
 import { mount } from './helpers/react-mini.mjs'
 import { toDocument } from './helpers/serialize.mjs'
 import { withPage } from './helpers/browser.mjs'
@@ -33,14 +33,10 @@ const MEASURE = `(() => {
     const box = element.getBoundingClientRect()
     return { x: box.x, y: box.y, w: box.width, h: box.height }
   }
-  const style = (element) => (element ? getComputedStyle(element) : null)
   const root = document.querySelector('#host > div')
-  const frame = document.querySelector('iframe')
-  const loading = document.querySelector('[data-moma-loading]')
-  const notice = document.querySelector('[data-moma-notice]')
-  const dot = document.querySelector('.dsh-moma-dot')
-  const card = notice ? notice.firstElementChild : null
-  const topAtCenter = document.elementFromPoint(innerWidth / 2, innerHeight / 2)
+  const card = document.querySelector('[role="region"]')
+  const heading = card ? card.querySelector('h2') : null
+  const buttons = card ? [...card.querySelectorAll('button')] : []
 
   return {
     viewport: { w: innerWidth, h: innerHeight },
@@ -49,29 +45,19 @@ const MEASURE = `(() => {
       h: document.documentElement.scrollHeight,
     },
     root: rect(root),
-    frame: rect(frame),
-    loading: loading ? { ...rect(loading), pointerEvents: style(loading).pointerEvents } : null,
-    dotAnimation: dot ? style(dot).animationName : null,
-    notice: notice
-      ? {
-          rect: rect(notice),
-          card: rect(card),
-          coversCenter: Boolean(topAtCenter && topAtCenter.closest('[data-moma-notice]')),
-        }
-      : null,
-    buttons: notice ? [...notice.querySelectorAll('button')].map((b) => b.textContent.trim()) : [],
+    card: rect(card),
+    heading: heading ? heading.textContent.trim() : null,
+    buttons: buttons.map((button) => ({ text: button.textContent.trim(), rect: rect(button) })),
   }
 })()`
 
 /**
- * 造出三种状态的面板并写成文件。
- *
- * iframe 的 `src` 被改写成 `about:blank`：这里量的是布局，不是网络。
+ * 造出面板并写成文件。
  *
  * @param {string} dir - 临时目录。
- * @returns {Promise<Record<string, string>>} 状态名到文件 URL 的映射。
+ * @returns {Promise<string>} fixture 的文件 URL。
  */
-async function buildFixtures(dir) {
+async function buildFixture(dir) {
   const { exports } = await loadBundle()
   const { ctx, calls } = createContext()
   exports.apply(ctx)
@@ -79,89 +65,56 @@ async function buildFixtures(dir) {
 
   const shell = mount(main.component, {})
   const instance = mount(exports.MomaPanel, shell.tree.props)
-
-  const loadingTree = instance.tree
-
-  // 失败态：直接触发 error，不必等 30 秒
-  byType(instance.tree, 'iframe')[0].props.onError()
-  const blockedTree = instance.tree
-
-  // 收起提示后的状态：点「仍然继续」
-  byType(byRole(instance.tree, 'dialog'), 'button')[3].props.onClick()
-  const dismissedTree = instance.tree
-
-  // 面板挂了 12s / 30s 两个真实定时器，不清理会让脚本多等半分钟才退出
+  assert.ok(byRole(instance.tree, 'region'), '面板里应有 role=region 的卡片')
+  const tree = instance.tree
   instance.unmount()
 
-  const fixtures = { loading: loadingTree, blocked: blockedTree, dismissed: dismissedTree }
-  const urls = {}
-  for (const [name, tree] of Object.entries(fixtures)) {
-    const file = path.join(dir, `${name}.html`)
-    fs.writeFileSync(file, toDocument(tree, { iframeSrc: 'about:blank' }), 'utf8')
-    urls[name] = pathToFileURL(file).href
-  }
-  return urls
+  const file = path.join(dir, 'panel.html')
+  fs.writeFileSync(file, toDocument(tree), 'utf8')
+  return pathToFileURL(file).href
 }
 
 /**
  * 断言面板在给定视口下的几何表现。
  *
- * @param {{ goto: Function, viewport: Function, evaluate: Function }} page - 页面句柄。
+ * @param {{ viewport: Function, goto: Function, evaluate: Function }} page - 页面句柄。
  * @param {string} url - fixture 地址。
  * @param {{ w: number, h: number }} viewport - 视口尺寸。
- * @param {'loading' | 'blocked' | 'dismissed'} state - 期望的状态。
  * @returns {Promise<object>} 采集到的数据。
  */
-async function measure(page, url, viewport, state) {
+async function measure(page, url, viewport) {
   await page.viewport(viewport.w, viewport.h)
   await page.goto(url)
   const data = await page.evaluate(MEASURE)
 
-  const label = `${state} @ ${viewport.w}×${viewport.h}`
+  const label = `${viewport.w}×${viewport.h}`
   assert.ok(data.root, `${label}: 找不到面板根节点`)
   assert.ok(Math.abs(data.root.h - viewport.h) <= 1, `${label}: 根节点没有撑满高度（${data.root.h}）`)
   assert.ok(Math.abs(data.root.w - viewport.w) <= 1, `${label}: 根节点没有撑满宽度（${data.root.w}）`)
   assert.ok(data.scroll.h <= viewport.h + 1, `${label}: 出现了纵向滚动（${data.scroll.h}）`)
   assert.ok(data.scroll.w <= viewport.w + 1, `${label}: 出现了横向滚动（${data.scroll.w}）`)
 
-  assert.ok(data.frame, `${label}: 找不到 iframe`)
-  assert.ok(data.frame.h > 0, `${label}: iframe 高度塌成 0`)
+  assert.ok(data.card, `${label}: 找不到卡片`)
+  assert.ok(data.card.w <= Math.min(520, viewport.w - 48) + 1, `${label}: 卡片超宽（${data.card.w}）`)
+  assert.ok(data.card.x >= 0, `${label}: 卡片左边被裁掉（x=${data.card.x}）`)
   assert.ok(
-    Math.abs(data.frame.h - data.root.h) <= 1,
-    `${label}: iframe 没有吃掉剩余高度（frame ${data.frame.h} vs root ${data.root.h}）`
+    data.card.y >= 0 && data.card.y + data.card.h <= viewport.h + 1,
+    `${label}: 卡片纵向溢出（y=${data.card.y} + h=${data.card.h} vs ${viewport.h}）`
   )
 
-  if (state === 'loading') {
-    assert.ok(data.loading, `${label}: 缺少加载提示层`)
-    assert.equal(data.loading.pointerEvents, 'none', `${label}: 加载层会挡住 iframe 的指针事件`)
-    assert.ok(
-      Math.abs(data.loading.h - data.frame.h) <= 1 && Math.abs(data.loading.w - data.frame.w) <= 1,
-      `${label}: 加载层没有盖住 iframe`
-    )
-    assert.equal(data.dotAnimation, 'dsh-moma-pulse', `${label}: 加载点没有在动（animation-name 未生效）`)
-    assert.equal(data.notice, null, `${label}: 加载中不该出现失败提示`)
-  }
+  // 居中：卡片两侧留白相差不到 2px
+  const left = data.card.x
+  const right = viewport.w - (data.card.x + data.card.w)
+  assert.ok(Math.abs(left - right) <= 2, `${label}: 卡片没有水平居中（左 ${left} / 右 ${right}）`)
 
-  if (state === 'blocked') {
-    assert.ok(data.notice, `${label}: 缺少失败提示层`)
-    assert.ok(
-      Math.abs(data.notice.rect.h - viewport.h) <= 1 && Math.abs(data.notice.rect.w - viewport.w) <= 1,
-      `${label}: 失败提示没有铺满面板`
-    )
-    assert.equal(data.notice.coversCenter, true, `${label}: 面板中心点不在提示层内（层级或被压住）`)
-    assert.deepEqual(data.buttons, ['在新标签页打开 MOMA', '重试', '复制地址', '仍然继续'], `${label}: 操作按钮不对`)
-    assert.ok(data.notice.card.w <= Math.min(520, viewport.w - 48) + 1, `${label}: 提示卡超宽（${data.notice.card.w}）`)
-    assert.ok(data.notice.card.y >= 0, `${label}: 提示卡顶部被裁掉（y=${data.notice.card.y}）`)
-    assert.ok(
-      data.notice.card.y + data.notice.card.h <= viewport.h + 1,
-      `${label}: 提示卡底部溢出（${data.notice.card.y + data.notice.card.h} > ${viewport.h}）`
-    )
-  }
-
-  if (state === 'dismissed') {
-    assert.equal(data.notice, null, `${label}: 收起后提示层仍在`)
-    assert.equal(data.loading, null, `${label}: 收起后仍显示加载层`)
-    assert.ok(data.frame.h > 0, `${label}: 收起后 iframe 不可见`)
+  assert.ok(data.heading, `${label}: 卡片缺少标题`)
+  assert.deepEqual(
+    data.buttons.map((button) => button.text),
+    ['打开 MOMA 窗口', '复制地址'],
+    `${label}: 按钮文案不对`
+  )
+  for (const button of data.buttons) {
+    assert.ok(button.rect.w > 0 && button.rect.h > 0, `${label}: 按钮「${button.text}」尺寸为 0`)
   }
 
   return data
@@ -171,11 +124,9 @@ const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-moma-fixture-'))
 let result
 try {
   result = await withPage(async (page) => {
-    const urls = await buildFixtures(dir)
-    await measure(page, urls.loading, { w: 1280, h: 800 }, 'loading')
-    await measure(page, urls.blocked, { w: 1280, h: 800 }, 'blocked')
-    await measure(page, urls.dismissed, { w: 1280, h: 800 }, 'dismissed')
-    await measure(page, urls.blocked, { w: 375, h: 667 }, 'blocked')
+    const url = await buildFixture(dir)
+    await measure(page, url, { w: 1280, h: 800 })
+    await measure(page, url, { w: 375, h: 667 })
   })
 } catch (error) {
   console.error(`FAIL ${LABEL}: ${error.message}`)

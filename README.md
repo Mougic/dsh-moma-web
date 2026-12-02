@@ -4,9 +4,11 @@
 [![license](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![node](https://img.shields.io/badge/node-%3E%3D22-brightgreen.svg)](#开发)
 
-DeepSeek Harness（DSH）Web 插件：在左侧导航栏新增 **MOMA** 入口，点击后在整个主内容区以无边框 iframe 加载 [moma.ke.com](https://moma.ke.com)。
+DeepSeek Harness（DSH）Web 插件：在左侧导航栏新增 **MOMA** 入口，点击后在独立窗口中打开 [moma.ke.com](https://moma.ke.com)。
 
 MOMA 页面以原生方式运行——插件不注入脚本、不改请求、不改样式，也不与 DSH 交换任何数据。它是一个打开的窗口，仅此而已。
+
+**2.0 的行为变化**：面板不再用 iframe 内嵌站点，改为一张说明卡 + 一个「打开 MOMA 窗口」按钮。原因见[为什么不是 iframe](#为什么不是-iframe--1)，简单说就是 moma 的登录 Cookie 是 `SameSite=Lax`，跨站 iframe 永远拿不到它。
 
 <img src="assets/screenshot.png" alt="MOMA 面板在 DSH 中的样子：左侧导航栏的 MOMA 入口，右侧主内容区全屏加载 moma.ke.com" width="880">
 
@@ -57,51 +59,50 @@ dsh plugin --profile web remove dsh-moma-web
 
 | 常量 | 默认值 | 说明 |
 |---|---|---|
-| `DEFAULT_URL` | `https://moma.ke.com` | 面板加载的地址 |
-| `DEFAULT_WATCHDOG_MS` | `12000` | 超过这个时间仍在加载，给出不阻塞的「仍在加载」提示 |
-| `DEFAULT_BLOCKED_MS` | `30000` | 超过这个时间仍未加载成功，判定失败并给出提示卡 |
-| `IFRAME_ALLOW` | `clipboard-read; clipboard-write; fullscreen` | 下放给 iframe 的权限 |
+| `DEFAULT_URL` | `https://moma.ke.com` | 面板打开的地址 |
+| `WINDOW_NAME` | `dsh-moma-window` | 窗口名，固定值让重复点击复用同一个窗口 |
+| `WINDOW_FEATURES` | `noopener,noreferrer,width=1440,height=900` | `window.open` 的第三个参数 |
 
-不想改代码时，可以在 DSH 启动前用全局变量覆盖（由自定义 profile 脚本或浏览器插件注入）：
+不想改代码时，可以在 DSH 启动前用全局变量覆盖地址（由自定义 profile 脚本或浏览器插件注入）：
 
 ```js
 window.DSH_MOMA_WEB_URL = 'https://moma.ke.com'
-window.DSH_MOMA_WEB_WATCHDOG_MS = 20000
-window.DSH_MOMA_WEB_BLOCKED_MS = 45000
 ```
 
-覆盖值非法（空串、非字符串、非正数）时回落到默认值，不会把面板卡在某个中间态。
+覆盖值非法（空串、非字符串）时回落到默认值。
 
-覆盖必须在 **DSH 启动前**设好：bundle 一旦激活就已经读过这几个值，事后在浏览器控制台里改不会再生效（要重新加载页面）。
+覆盖必须在 **DSH 启动前**设好：bundle 一旦激活就已经读过这个值。
 
-## 加载与失败判定
+## 为什么不是 iframe
 
-| 阶段 | 触发条件 | 界面 |
-|---|---|---|
-| 加载中 | 面板打开 | 居中的加载提示 |
-| 仍在加载 | 超过 `DEFAULT_WATCHDOG_MS` | 顶部提示条 +「在新标签页打开」；iframe 继续加载，**不判定失败** |
-| 失败 | 超过 `DEFAULT_BLOCKED_MS`，或 iframe 触发 `error` | 提示卡：在新标签页打开 / 重试 / 复制地址 / 仍然继续，并保留可复制的地址 |
+moma.ke.com 下发的登录 Cookie 长这样：
 
-判定是"没有在时限内成功加载"，本质上是猜测——站点可能已经渲染出内容，只是某个子资源还在等。所以提示卡必须有出口：「仍然继续」把提示收起、把 iframe 交还给用户；重试会重新计时并把收起状态一并清掉。
+```
+Set-Cookie: lianjia_ssid=...; domain=.ke.com; path=/; Max-Age=1800
+```
 
-## 关于 iframe 拦截
+**没有 `SameSite` 属性**，所以浏览器按默认 `Lax` 处理。而 DSH 的渲染进程是另一个站点（回环地址），插在里面的 iframe 对 `ke.com` 是跨站——浏览器不会在跨站 iframe 的导航与子资源请求里发送 `Lax` Cookie。
 
-部分站点会返回 `X-Frame-Options: DENY` 或 `Content-Security-Policy: frame-ancestors`，浏览器据此拒绝在 iframe 中显示。
+于是链路必然死循环：
 
-插件无法绕过这类限制——绕过它等于替站点做出它明确拒绝的事。发生这种情况时，面板会显示提示卡，提供**在新标签页打开 MOMA** 与**复制地址**。MOMA 在新标签页中与独立访问完全一致。
+1. iframe 请求 moma → 请求里没有 `lianjia_ssid` → moma 判定未登录
+2. 前端跳 `login.ke.com/login?service=...`
+3. 登录成功后回调写入 `.ke.com` 的 Cookie（写是写得进去）
+4. 跳回 moma → **下一次请求依旧不发送它** → 回到第 1 步
 
-判断方式是等：跨域的拒绝页面在多数浏览器里仍会触发 `load`，所以「没有在时限内成功加载」比 `onerror` 更可靠。网络慢也会超时，因此判定失败之前先给一次不阻塞的提示，失败后仍然有**重试**。
+外部表现就是 MOMA 的 logo 反复闪现，永远进不去。
 
-## iframe 权限
+这个限制插件绕不过去：Cookie 是否随请求发送由浏览器内核决定，改 `src`、加 `sandbox`、换 `fetch` 都一样。只有**顶层页面**的导航会携带 `Lax` Cookie，所以面板改成打开独立窗口——那里 Cookie 是第一方，登录和主界面都正常。
 
-| 权限 | 用途 |
+## 面板行为
+
+| 元素 | 说明 |
 |---|---|
-| `clipboard-read` / `clipboard-write` | 面板内编辑器的复制粘贴 |
-| `fullscreen` | 看板全屏 |
+| 说明卡 | 解释为什么用独立窗口，并常驻可复制的地址 |
+| 「打开 MOMA 窗口」 | 主按钮，挂载后自动获得焦点，回车即可打开 |
+| 「复制地址」 | 写入剪贴板，2 秒后回显恢复 |
 
-麦克风、摄像头、屏幕采集**没有**下放。若 MOMA 之后确实需要，在 `client.js` 的 `IFRAME_ALLOW` 里加一项即可——这是有意的手动步骤，不是遗漏。
-
-**为什么没有 `sandbox`。** 加了 `sandbox` 之后，MOMA 的登录态、Cookie、脚本能力都要逐项重新放开，少开一项就是一个难查的"某个按钮不响应"。这个插件的定位是"打开一扇窗"，不是"隔离一个第三方页面"，所以不额外加限制——真需要隔离时，正确的做法是新开标签页，而不是在 iframe 上打补丁。
+窗口被拦截时不会退化成跳转顶层文档（那会把整个 DSH 一起带走），地址始终留在卡片上可以手动打开。
 
 ## 项目结构
 
@@ -128,7 +129,7 @@ dsh-moma-web/
 
 **两个插槽。** 侧栏入口注册到 `sidebar.panellist`（`list` 类型，第 2 个参数是图标组件，宿主传给它 `{ size, active }`）；面板本体注册到 `main`（`keyed` 类型）。两者用同一个 id `moma`——这是点击后能打开面板的唯一原因。
 
-**高度靠 flex，不靠 `calc`。** 根节点撑满内容区，iframe 用 `flex: 1` 吃掉剩余高度。DSH 的顶部 header 高度因形态而异，用 `calc(100vh - header)` 就需要猜一个固定值，猜错就是滚动条或留白。
+**面板只是一个出口。** 卡片居中、撑满内容区，不含任何跨站内容，所以没有加载时序、没有超时判定、也没有"到底加载成功没有"这种靠猜的状态。按钮用固定窗口名 `dsh-moma-window` 调 `window.open`，重复点击复用同一个窗口而不是越开越多。
 
 **图标内联为 data URL。** 侧栏在插件包资源如何被宿主暴露这件事上并没有稳定约定，内联可以让图标不依赖路径解析。`assets/icon.png` 与内联副本必须同步，`test/icon.test.mjs` 会逐字节比对——只换图不改内联会直接挂测试。
 
@@ -138,7 +139,7 @@ dsh-moma-web/
 
 **服务依赖只声明用到的。** `client.js` 的 `inject` 只列 `slots` 与 `locale`；`layout` 没有任何调用，声明它只是给自己加一条无谓的启动前置条件。`package.json` 的 `dsh.client.inject` 是另一回事——`main` 插槽由 `@deepseek-ai/dsh-client-ui-layout` 提供，所以那里仍然保留它。
 
-**注册元信息只写宿主认识的字段，组件身份必须稳定。** `slots.register` 的 meta 只放 `name` / `key`（面板）或 `name` / `id` / `order` / `label`（侧栏行）。多带一个宿主不认识的字段（例如 `locale`），宿主可能就一直等它，面板停在加载态；而把组件写成 `inject` 回调里的内联函数，则会让每次重挂都产生新身份，iframe 跟着反复重载——外部表现是"一直加载 + 侧栏图标闪烁"。`test/client-registration.test.mjs` 同时断言这两点：meta 的键集合，以及重复 `inject` 时组件引用不变。
+**注册元信息只写宿主认识的字段，组件身份必须稳定。** `slots.register` 的 meta 只放 `name` / `key`（面板）或 `name` / `id` / `order` / `label`（侧栏行）。多带一个宿主不认识的字段（例如 `locale`），宿主可能就一直等它，面板停在加载态；而把组件写成 `inject` 回调里的内联函数，则会让每次重挂都产生新身份。`test/client-registration.test.mjs` 同时断言这两点：meta 的键集合，以及重复 `inject` 时组件引用不变。
 
 ## 开发
 
@@ -158,13 +159,13 @@ npm run verify        # check + test + test:pack
 
 ### 浏览器级检查（N8）
 
-`npm run test:browser` 把面板的三种状态（加载中 / 失败提示 / 收起提示）序列化成真实 HTML，交给**本机已有的** Edge / Chrome / Chromium 渲染，然后量尺寸：根节点是否撑满、iframe 有没有塌成 0 高、加载层是否 `pointer-events: none`、失败提示卡在 1280 与 375 宽度下是否都放得下。
+`npm run test:browser` 把面板渲染成真实 HTML，交给**本机已有的** Edge / Chrome / Chromium 渲染，然后量尺寸：根节点是否撑满、卡片在 1280 与 375 宽度下是否都放得下、两个按钮是否在同一行。
 
 它**不引入任何依赖**：直接通过 CDP 驱动浏览器（Node 自带的 `child_process` + `WebSocket`），不装 Playwright / Puppeteer，也不会下载浏览器。找不到 Chromium 系浏览器时打印 `SKIP` 并退出 0，所以它同样不是默认流程的硬前置条件；需要指定路径时用 `DSH_BROWSER=/path/to/chrome`。
 
-与 `npm test` 的分工是清晰的：Node 侧断言**行为**（状态机、按钮、计时、重挂载），浏览器侧断言**布局**（flex 是否真撑开、覆盖层是否真居中）。`npm test` 取代不了它，它也取代不了 `npm test`。
+与 `npm test` 的分工是清晰的：Node 侧断言**行为**（按钮、地址、剪贴板、重挂载），浏览器侧断言**布局**。`npm test` 取代不了它，它也取代不了 `npm test`。
 
-测试覆盖（`npm test`）：清单与注册项、`Config` 的 Standard Schema 合规性、URL 与两个时限的覆盖及回落、图标尺寸与内联一致性、iframe 权限与属性、加载三阶段、失败提示的四项操作、重试重新挂载、成功加载后不误报、面板组件身份稳定。
+测试覆盖（`npm test`）：清单与注册项、`Config` 的 Standard Schema 合规性、URL 覆盖及回落、图标尺寸与内联一致性、面板不嵌入 iframe 的契约、窗口名复用、弹窗被拦截时不跳顶层、剪贴板复制与回显、面板组件身份稳定。
 
 ### 可选：对照真实运行的脚本
 
@@ -196,7 +197,7 @@ PACKAGE_ROOT=<已安装该包的目录> node test/packaging-check.mjs
 1. **看 DSH 的更新说明**，重点确认三件事：客户端 `slots` 注册契约（`main` / `sidebar.panellist` 的 meta 字段）、`locale` 服务的 `register` / `bind` 签名、`dsh.client` 清单字段（`platform` / `immediately` / `inject`）。
 2. **改 `package.json` 的 `engines.dsh`** 到新范围，并在 `test/engines.test.mjs` 里同步调整接受/拒绝的样例版本——那里固定的就是"README 承诺支持哪些版本"。
 3. **跑全套**：`npm run verify`、`npm run test:browser`；本机装了对应 DSH 的话，再跑 `APP_BOOT=... node test/engines-check.mjs` 与 `PACKAGE_ROOT=... node test/packaging-check.mjs`。
-4. **在真实 DSH 里打开一次面板**，确认侧栏行、面板、语言切换、失败提示都还正常——自动化测不到宿主侧的插槽渲染。
+4. **在真实 DSH 里打开一次面板**，确认侧栏行、卡片、语言切换、窗口打开都还正常——自动化测不到宿主侧的插槽渲染。
 5. **提交前写进 `CHANGELOG.md`**：兼容性变更单独一节，注明"只改 engines"还是"适配了新的插槽契约"。
 6. **版本号按语义化版本走**：仅放宽/收紧 `engines` → patch；适配了 API 但用户无感 → minor；需要用户改配置或行为变化 → major。
 

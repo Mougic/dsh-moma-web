@@ -2,6 +2,22 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [2.0.0] - 2026-12-02
+
+面板改为在独立窗口中打开 MOMA，不再内嵌 iframe。**行为变化**，故走主版本号。
+
+### 修复
+
+- **登录死循环的根因是站点 Cookie 策略，不是状态机。** moma.ke.com 下发的 `lianjia_ssid` 是 `domain=.ke.com`、**没有 `SameSite` 属性**，浏览器按默认 `Lax` 处理。DSH 的渲染进程是另一个站点（回环地址），嵌在其中的 iframe 对 `ke.com` 是跨站，浏览器不会在跨站 iframe 的导航和子资源请求里发送 `Lax` Cookie。于是 iframe 永远拿不到登录态：moma 判定未登录 → 跳 login.ke.com → 回调写入 Cookie → 下一次导航依旧不发送 → 再跳回 login，形成 ping-pong。外部表现就是 MOMA logo 反复闪现，永远进不去。
+- **这个限制在插件侧无法绕过。** Cookie 的发送规则由浏览器内核强制，前端 JS 拿不到任何可用的绕过手段（改 src、加 sandbox、降级 iframe 属性都无效）。只有顶层页面会携带 `Lax` Cookie。
+- **改为独立窗口承载。** 侧栏 MOMA 打开的面板改为一张说明卡，主按钮用固定窗口名 `dsh-moma-window` 打开 `window.open`，重复点击复用同一个窗口；顶层窗口下 Cookie 为第一方，登录与使用都正常。
+
+### 变更
+
+- 移除 iframe 及配套的加载态机（`loading` / `slow` / `redirecting` / `blocked`）、`watchdogMs` / `blockedMs` 时限、`DEFAULT_WATCHDOG_MS` / `DEFAULT_BLOCKED_MS` / `STABILIZE_MS` / `REDIRECTING_BLOCKED_BONUS_MS` 常量，以及 `DSH_MOMA_WEB_WATCHDOG_MS` / `DSH_MOMA_WEB_BLOCKED_MS` 运行时覆盖。
+- 保留 `window.DSH_MOMA_WEB_URL` 覆盖与剪贴板复制。
+- 文案字典改为 `cardTitle` / `cardBody` / `openWindow` / `copyAddress` / `copied` / `openHint`。
+
 ## [1.1.0] - 2026-12-02
 
 修复扫码登录后一直停留在 MOMA logo 加载界面的问题。
