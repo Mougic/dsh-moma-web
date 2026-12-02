@@ -105,6 +105,6 @@ test('main 注册的组件把 URL 与两个时限传给面板', async () => {
   assert.equal(shell.tree.type, exports.MomaPanel)
   assert.equal(shell.tree.props.url, 'https://moma.example.test')
   assert.equal(shell.tree.props.watchdogMs, 5000)
-  assert.equal(shell.tree.props.blockedMs, 30000)
+  assert.equal(shell.tree.props.blockedMs, 60000)
   assert.equal(typeof shell.tree.props.t, 'function')
 })

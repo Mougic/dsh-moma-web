@@ -1,6 +1,6 @@
 {
   "name": "dsh-moma-web",
-  "version": "1.0.1",
+  "version": "1.1.0",
   "description": "DeepSeek Harness 的 MOMA 网页入口面板：在左侧导航栏新增 MOMA 菜单，主内容区以全屏 iframe 加载 moma.ke.com",
   "type": "module",
   "main": "index.js",

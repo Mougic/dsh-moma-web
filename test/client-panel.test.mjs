@@ -88,7 +88,7 @@ test('超过看门狗只提示变慢，不判定失败', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
   const { instance } = await mountPanel()
 
-  t.mock.timers.tick(11999)
+  t.mock.timers.tick(14999)
   assert.equal(statusOf(instance), 'loading')
 
   t.mock.timers.tick(1)
@@ -100,8 +100,7 @@ test('超过看门狗只提示变慢，不判定失败', async (t) => {
   assert.match(text(banner), /仍在加载/)
   const [openButton] = byType(banner, 'button')
   assert.equal(openButton.props.children, '在新标签页打开 MOMA')
-  // 加载提示与 iframe 都还在，用户看到的仍然是"它在加载"
-  assert.match(text(instance.tree), /正在加载 MOMA/)
+  // slow 时不再有全屏遮罩（只有 loading 才遮），iframe 保持可交互
   assert.equal(frameOf(instance).props['aria-hidden'], undefined)
 })
 
@@ -109,7 +108,7 @@ test('超过截止时间才显示完整的失败提示', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
   const { instance } = await mountPanel()
 
-  t.mock.timers.tick(30000)
+  t.mock.timers.tick(60000)
   assert.equal(statusOf(instance), 'blocked')
 
   const notice = noticeOf(instance)
@@ -134,7 +133,7 @@ test('超过截止时间才显示完整的失败提示', async (t) => {
 test('失败提示的 aria 引用指向真实存在的节点', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
   const { instance } = await mountPanel()
-  t.mock.timers.tick(30000)
+  t.mock.timers.tick(60000)
 
   const notice = noticeOf(instance)
   const ids = byType(notice, (element) => Boolean(element.props && element.props.id)).map(
@@ -148,10 +147,20 @@ test('成功加载后不再误报，定时器也不再改变状态', async (t) =
   t.mock.timers.enable({ apis: ['setTimeout'] })
   const { instance } = await mountPanel()
 
+  // 第一次 load：还需要等 STABILIZE_MS 才会稳定为 ready
   frameOf(instance).props.onLoad()
+  assert.equal(statusOf(instance), 'loading', '第一次 load 还在等待稳定窗口')
+
+  // 再触发一次 load（模拟中间跳转）
+  frameOf(instance).props.onLoad()
+  assert.equal(statusOf(instance), 'redirecting', '第二次 load 明确进入 redirecting 状态')
+
+  // 不再有新 load，等稳定窗口到期
+  t.mock.timers.tick(5000)
   assert.equal(statusOf(instance), 'ready')
   assert.ok(!text(instance.tree).includes('正在加载 MOMA'))
 
+  // 即使超时到期，ready 也不回退
   t.mock.timers.tick(60000)
   assert.equal(statusOf(instance), 'ready')
   assert.equal(noticeOf(instance), undefined)
@@ -169,7 +178,7 @@ test('iframe 报错立即判定失败', async (t) => {
 test('「仍然继续」收起提示，iframe 恢复可交互', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
   const { instance } = await mountPanel()
-  t.mock.timers.tick(30000)
+  t.mock.timers.tick(60000)
 
   const continueButton = byType(noticeOf(instance), 'button')[3]
   assert.equal(continueButton.props.children, '仍然继续')
@@ -192,7 +201,7 @@ test('重试会重新挂载 iframe 并重新计时', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
   const { instance } = await mountPanel()
 
-  t.mock.timers.tick(30000)
+  t.mock.timers.tick(60000)
   const before = frameOf(instance).props.key
   const retryButton = byType(noticeOf(instance), 'button')[1]
 
@@ -202,16 +211,16 @@ test('重试会重新挂载 iframe 并重新计时', async (t) => {
   assert.equal(frameOf(instance).props.key, before + 1, '重试必须换 key，iframe 才会真正重新加载')
 
   // 重新计时：慢 -> 失败
-  t.mock.timers.tick(12000)
+  t.mock.timers.tick(15000)
   assert.equal(statusOf(instance), 'slow')
-  t.mock.timers.tick(18000)
+  t.mock.timers.tick(45000)
   assert.equal(statusOf(instance), 'blocked')
 })
 
 test('在新标签页打开只调用一次 window.open，且带 noopener', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
   const { instance, window } = await mountPanel()
-  t.mock.timers.tick(30000)
+  t.mock.timers.tick(60000)
 
   byType(noticeOf(instance), 'button')[0].props.onClick()
 
@@ -230,7 +239,7 @@ test('弹窗被拦截时不把顶层文档导航走', async (t) => {
     top: { location: { assign: (url) => navigated.push(url) } },
     location: { assign: (url) => navigated.push(url) },
   })
-  t.mock.timers.tick(30000)
+  t.mock.timers.tick(60000)
 
   byType(noticeOf(instance), 'button')[0].props.onClick()
   assert.deepEqual(navigated, [], '拦截后跳转会连同整个 DSH 应用一起离开')
@@ -249,7 +258,7 @@ test('复制地址写入剪贴板并短暂回显"已复制"', async (t) => {
 
   try {
     const { instance } = await mountPanel()
-    t.mock.timers.tick(30000)
+    t.mock.timers.tick(60000)
 
     byType(noticeOf(instance), 'button')[2].props.onClick()
     await new Promise((resolve) => setImmediate(resolve))
@@ -272,7 +281,7 @@ test('剪贴板不可用时点击不报错', async (t) => {
 
   try {
     const { instance } = await mountPanel()
-    t.mock.timers.tick(30000)
+    t.mock.timers.tick(60000)
     const copyButton = byType(noticeOf(instance), 'button')[2]
     assert.doesNotThrow(() => copyButton.props.onClick())
     assert.equal(byType(noticeOf(instance), 'button')[2].props.children, '复制地址')
@@ -291,7 +300,7 @@ test('window 覆盖两个时限，且非法值回落到默认', async (t) => {
   assert.equal(statusOf(fast.instance), 'blocked')
 
   const invalid = await mountPanel({ DSH_MOMA_WEB_WATCHDOG_MS: 0, DSH_MOMA_WEB_BLOCKED_MS: -5 })
-  t.mock.timers.tick(11999)
+  t.mock.timers.tick(14999)
   assert.equal(statusOf(invalid.instance), 'loading')
   t.mock.timers.tick(1)
   assert.equal(statusOf(invalid.instance), 'slow')

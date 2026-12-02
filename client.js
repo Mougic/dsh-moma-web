@@ -35,10 +35,30 @@ window.__ModuleLoader__.load({
      * When to admit the wait feels long. Not an error yet: the frame may still
      * be downloading on a slow link, so this only adds a non-blocking hint.
      */
-    const DEFAULT_WATCHDOG_MS = 12000
+    const DEFAULT_WATCHDOG_MS = 15000
 
     /** When to treat the load as failed and offer the ways out. */
-    const DEFAULT_BLOCKED_MS = 30000
+    const DEFAULT_BLOCKED_MS = 60000
+
+    /**
+     * How long an iframe must stay still (no further `load` events) before we
+     * consider it stable. moma.ke.com chains several full-page navigations on
+     * the client side when the user is not authenticated (moma → login.ke.com
+     * → callback → moma), each firing `load`. A single frame can therefore
+     * legitimately produce 3–4 consecutive load events before the user's
+     * session lands and the SPA stays put. This window lets us wait for the
+     * chain to finish instead of mistaking an intermediate page for a broken
+     * one or, worse, flashing false success between navigations.
+     */
+    const STABILIZE_MS = 5000
+
+    /**
+     * Extra headroom we grant the blocked deadline while the frame is still
+     * navigating — login flows can legitimately take longer than a direct
+     * page load, so we extend by this amount instead of firing a false
+     * failure notice on a slow SSO round trip.
+     */
+    const REDIRECTING_BLOCKED_BONUS_MS = 30000
 
     /**
      * The address this panel loads.
@@ -105,6 +125,7 @@ window.__ModuleLoader__.load({
       panel: 'MOMA',
       loading: '正在加载 MOMA…',
       slowTitle: 'MOMA 仍在加载，网络较慢时可能需要更长时间。',
+      redirectingTitle: '正在登录 MOMA…首次使用可能需要扫码',
       frameBlockedTitle: 'MOMA 页面无法在面板内加载',
       frameBlockedBody:
         '目标站点可能返回了禁止嵌入的响应头（X-Frame-Options 或 Content-Security-Policy），也可能只是没有在时限内加载完成。你可以在新标签页中打开 MOMA，功能与独立访问完全一致。',
@@ -120,6 +141,7 @@ window.__ModuleLoader__.load({
       panel: 'MOMA',
       loading: 'Loading MOMA…',
       slowTitle: 'MOMA is still loading — a slow network can take longer.',
+      redirectingTitle: 'Signing you into MOMA…first-time users may need to scan a QR code',
       frameBlockedTitle: 'MOMA could not load inside this panel',
       frameBlockedBody:
         'The site may have sent headers that forbid embedding (X-Frame-Options or Content-Security-Policy), or it simply did not finish loading in time. You can open MOMA in a new tab with full functionality.',
@@ -287,39 +309,114 @@ window.__ModuleLoader__.load({
      * in most browsers, so the reliable signal is the absence of a successful
      * load — first after the watchdog, then after the deadline.
      *
+     * moma.ke.com adds one more wrinkle: when the user is not authenticated,
+     * the iframe navigates through a chain of 3–4 full-page redirects
+     * (moma → login.ke.com → SSO callback → moma). Each navigation fires a
+     * `load` event, so a naive hook that treats the first `load` as "ready"
+     * actually surfaces the intermediate login page as if it were the final
+     * app — and once that happens the status never recovers. Conversely, a
+     * single deadline that starts at mount time fires in the middle of the
+     * chain and declares the frame blocked while the user is actively logging
+     * in.
+     *
+     * This hook counts `load` events and waits for a quiet window
+     * (`STABILIZE_MS`) before calling the frame stable. Redirecting sessions
+     * (2+ load events) get an extra blocked deadline so a slow SSO round-trip
+     * is not misread as failure. The full state machine:
+     *
+     *   loading ──(1st load)──▶ stays loading, stable timer arms
+     *   loading ──(watchdogMs, no settle)──▶ slow
+     *   loading ──(blockedMs, no settle, no redirecting)──▶ blocked
+     *   slow ──(2nd load)──▶ redirecting
+     *   redirecting ──(5s quiet)──▶ ready
+     *   redirecting ──(watchdogMs+15s still no settle, stays redirecting)──▶ redirecting (banner stays)
+     *   redirecting ──(blockedMs + bonus, no settle)──▶ blocked
+     *   ready ──(final state, nothing changes it)──▶ —
+     *   blocked ──(final state, retry restarts the effect)──▶ —
+     *
      * @param {string} url - address loaded in the frame.
      * @param {number} reloadKey - bumped on retry; restarts both timers.
      * @param {number} watchdogMs - when to raise the "still loading" hint.
-     * @param {number} blockedMs - when to declare the load failed.
+     * @param {number} blockedMs - when to declare the load failed (no redirects).
      * @returns {{ status: string, onLoad: () => void, onError: () => void }}
      */
     function useFrameStatus(url, reloadKey, watchdogMs, blockedMs) {
       const [status, setStatus] = React.useState('loading')
-      // A ref, not state: the timers read it synchronously and must not race
-      // with a state update queued by `onLoad` in the same commit.
-      const loadedRef = React.useRef(false)
+      // Refs, not state: timers read them synchronously and must not race with
+      // a state update queued by `onLoad` in the same commit. They also let
+      // `onLoad` reach the stable timer across render boundaries — it cannot
+      // close over a `let` inside the effect because it is declared outside.
+      const loadCountRef = React.useRef(0)
+      const redirectingRef = React.useRef(false)
+      const settledRef = React.useRef(false)
+      const stableTimerRef = React.useRef(null)
 
       React.useEffect(() => {
-        loadedRef.current = false
+        loadCountRef.current = 0
+        redirectingRef.current = false
+        settledRef.current = false
+        stableTimerRef.current = null
         setStatus('loading')
+
+        // Slow hint: still not settled after the watchdog fires — but only if
+        // we aren't already in the middle of an explicit redirect chain, whose
+        // own banner is more informative.
         const slowTimer = setTimeout(() => {
-          if (!loadedRef.current) setStatus('slow')
+          if (!settledRef.current && !redirectingRef.current) {
+            setStatus('slow')
+          }
         }, watchdogMs)
+
+        // Base deadline: blockedMs without any redirect bonus. If a redirect
+        // chain has started by then, this one is suppressed — bonusTimer is
+        // the real arbiter for redirecting sessions.
         const blockedTimer = setTimeout(() => {
-          if (!loadedRef.current) setStatus('blocked')
+          if (!settledRef.current && !redirectingRef.current) {
+            setStatus('blocked')
+          }
         }, blockedMs)
+
+        // Final backstop: blockedMs + extra bonus for SSO round trips. Always
+        // fires last, so it catches both plain slow loads and long redirect
+        // chains that never stabilise.
+        const bonusTimer = setTimeout(() => {
+          if (!settledRef.current) {
+            setStatus('blocked')
+          }
+        }, blockedMs + REDIRECTING_BLOCKED_BONUS_MS)
+
         return () => {
           clearTimeout(slowTimer)
           clearTimeout(blockedTimer)
+          clearTimeout(bonusTimer)
+          clearTimeout(stableTimerRef.current)
         }
       }, [url, reloadKey, watchdogMs, blockedMs])
 
       const onLoad = React.useCallback(() => {
-        loadedRef.current = true
-        setStatus('ready')
+        loadCountRef.current += 1
+        const n = loadCountRef.current
+        if (n >= 2) redirectingRef.current = true
+
+        // Each load blows away the previous quiet-window timer and arms a
+        // fresh one. Only a full STABILIZE_MS of no further loads means the
+        // iframe has stopped navigating.
+        if (stableTimerRef.current) clearTimeout(stableTimerRef.current)
+        stableTimerRef.current = setTimeout(() => {
+          settledRef.current = true
+          setStatus('ready')
+        }, STABILIZE_MS)
+
+        // 2nd load onwards: we know a redirect chain is underway. Surface it
+        // so the panel can swap the full-screen spinner for a non-blocking
+        // banner — the user needs to see the QR code.
+        if (n >= 2) {
+          setStatus('redirecting')
+        }
       }, [])
+
       const onError = React.useCallback(() => {
-        loadedRef.current = false
+        settledRef.current = true
         setStatus('blocked')
       }, [])
 
@@ -341,7 +438,10 @@ window.__ModuleLoader__.load({
 
       const primaryRef = React.useRef(null)
       const blocked = frame.status === 'blocked'
-      const waiting = frame.status === 'loading' || frame.status === 'slow'
+      // Full-screen spinner only while the very first document is still
+      // blank. Once the frame has painted anything — even an intermediate
+      // login page — we swap to a non-blocking banner so the user can see it.
+      const waiting = frame.status === 'loading'
       // A site can finish painting without ever firing `load` (long polling,
       // late subresources). The verdict is a guess, so it must be dismissable —
       // otherwise a working page stays covered by the notice.
@@ -418,6 +518,12 @@ window.__ModuleLoader__.load({
             { style: styles.loading, 'data-moma-loading': '' },
             h('span', { className: 'dsh-moma-dot', style: styles.dot }),
             h('span', null, t('loading'))
+          ),
+        frame.status === 'redirecting' &&
+          h(
+            'div',
+            { style: styles.banner, role: 'status', 'aria-live': 'polite' },
+            h('span', { style: styles.bannerText }, t('redirectingTitle'))
           ),
         frame.status === 'slow' &&
           h(

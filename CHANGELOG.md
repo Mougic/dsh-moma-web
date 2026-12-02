@@ -2,6 +2,33 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.1.0] - 2026-12-02
+
+修复扫码登录后一直停留在 MOMA logo 加载界面的问题。
+
+### 修复
+
+- **重写 `useFrameStatus` hook，追踪 iframe 内部多次导航。** moma.ke.com 在用户未登录时会在 iframe 内部连续触发 3-4 次完整页面跳转（moma → login.ke.com → SSO callback → moma），每次都触发 `load` 事件。旧 hook 把第一次 `load` 当成"已就绪"，实际上那只是中间的登录页，且一旦设为 `ready` 就再也回不去了。新 hook 会累计 `load` 次数，等 **5 秒稳定窗口**（期间无新 `load`）才判定为 ready。
+- **Redirecting 中间状态：第二次及以后 `load` 标记为正在跳转。** 面板把全屏 spinner 只保留给真正的空白加载期（`loading`），一旦发生过至少一次 `load`（哪怕还在跳转）就换成顶部轻量 banner，让用户能看到 iframe 内部的实际内容（比如扫码二维码）。
+- **延长默认时限。** `DEFAULT_WATCHDOG_MS` 从 12s 提到 15s，`DEFAULT_BLOCKED_MS` 从 30s 提到 60s，避免慢速链接误报失败。redirecting 期间额外给予 30s 缓冲（总上限 90s），SSO 往返时间长也不会被误判。
+
+### 状态机
+
+```
+loading ──(1st load)──▶ 保持 loading，开 5s 稳定定时器
+loading ──(watchdog, 无稳定)──▶ slow
+loading ──(blockedMs, 无稳定且无 redirecting)──▶ blocked
+slow ──(2nd load)──▶ redirecting
+redirecting ──(5s 无新 load)──▶ ready
+redirecting ──(blockedMs + bonus, 无稳定)──▶ blocked
+ready ──(终态，重试才重置)──▶ —
+blocked ──(终态，重试才重置)──▶ —
+```
+
+### 新增
+
+- 中英文案 `redirectingTitle`：首次打开提示需要扫码登录。
+
 ## [1.0.1] - 2026-11-27
 
 修复面板在真实 DSH 里停在加载态、侧栏图标持续闪烁的问题。
